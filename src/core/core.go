@@ -19,6 +19,11 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/version"
 )
 
+// Protector allows marking sockets to bypass the VPN tunnel (Android VpnService.protect).
+type Protector interface {
+	Protect(fd int64)
+}
+
 // The Core object represents the Yggdrasil node. You should create a Core
 // object for each Yggdrasil node you plan to run.
 type Core struct {
@@ -27,14 +32,15 @@ type Core struct {
 	// guarantee that it will be covered by the mutex
 	phony.Inbox
 	*iwe.PacketConn
-	ctx    context.Context
-	cancel context.CancelFunc
-	secret ed25519.PrivateKey
-	public ed25519.PublicKey
-	links  links
-	proto  protoHandler
-	log    Logger
-	config struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	secret    ed25519.PrivateKey
+	public    ed25519.PublicKey
+	links     links
+	proto     protoHandler
+	log       Logger
+	protector Protector
+	config    struct {
 		tls *tls.Config // immutable after startup
 		//_peers             map[Peer]*linkInfo         // configurable after startup
 		_listeners         map[ListenAddress]struct{} // configurable after startup
@@ -229,6 +235,10 @@ func (c *Core) SetPathNotify(notify func(ed25519.PublicKey)) {
 	c.Act(nil, func() {
 		c.pathNotify = notify
 	})
+}
+
+func (c *Core) SetProtector(p Protector) {
+	c.protector = p
 }
 
 type Logger interface {

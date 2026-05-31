@@ -11,6 +11,11 @@ import (
 // WARNING: This context is used both by net.Dialer and net.Listen in tcp.go
 
 func (t *linkTCP) tcpContext(network, address string, c syscall.RawConn) error {
+	if p := t.core.protector; p != nil {
+		_ = c.Control(func(fd uintptr) {
+			p.Protect(int64(fd))
+		})
+	}
 	return nil
 }
 

@@ -23,6 +23,16 @@ import (
 // (non-native) types. Therefore for iOS we will expose some nice simple
 // functions. Note that in the case of iOS we handle reading/writing to/from TUN
 // in Swift therefore we use the "dummy" TUN interface instead.
+// MobileProtector allows Kotlin/Swift to protect Yggdrasil sockets from the
+// VPN tunnel, preventing routing loops when exit-node mode is active.
+type MobileProtector interface {
+	Protect(fd int64)
+}
+
+type mobileProtectorAdapter struct{ p MobileProtector }
+
+func (a *mobileProtectorAdapter) Protect(fd int64) { a.p.Protect(fd) }
+
 type Yggdrasil struct {
 	core      *core.Core
 	iprwc     *ipv6rwc.ReadWriteCloser
@@ -31,6 +41,14 @@ type Yggdrasil struct {
 	tun       *tun.TunAdapter // optional
 	log       MobileLogger
 	logger    *log.Logger
+	protector MobileProtector
+}
+
+// SetProtector registers a socket protector. Must be called before StartJSON.
+// On Android, pass an object that calls VpnService.protect(fd) to prevent
+// Yggdrasil peer connections from looping through the VPN tunnel.
+func (m *Yggdrasil) SetProtector(p MobileProtector) {
+	m.protector = p
 }
 
 // StartAutoconfigure starts a node with a randomly generated config
@@ -85,6 +103,9 @@ func (m *Yggdrasil) StartJSON(configjson []byte) error {
 		m.core, err = core.New(m.config.Certificate, logger, options...)
 		if err != nil {
 			panic(err)
+		}
+		if m.protector != nil {
+			m.core.SetProtector(&mobileProtectorAdapter{p: m.protector})
 		}
 		address, subnet := m.core.Address(), m.core.Subnet()
 		logger.Infof("Your public key is %s", hex.EncodeToString(m.core.PublicKey()))
