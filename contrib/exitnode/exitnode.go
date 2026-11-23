@@ -67,6 +67,8 @@ func (t *chanTun) UpdateRouteOptions(_ tun.Options) error   { return nil }
 type socks5Handler struct {
 	dialer    proxy.Dialer
 	proxyAddr string
+	username  string
+	password  string
 }
 
 func (h *socks5Handler) PrepareConnection(_ string, _ M.Socksaddr, _ M.Socksaddr, _ tun.DirectRouteContext, _ time.Duration) (tun.DirectRouteDestination, error) {
@@ -177,7 +179,7 @@ func (h *socks5Handler) NewPacketConnectionEx(ctx context.Context, conn N.Packet
 		return
 	}
 
-	ctrl, relayAddr, err := socks5UDPAssociate(h.proxyAddr)
+	ctrl, relayAddr, err := socks5UDPAssociate(h.proxyAddr, h.username, h.password)
 	if err != nil {
 		log.Printf("exitnode: UDP Associate failed: %v", err)
 		return
@@ -244,13 +246,17 @@ func (h *socks5Handler) NewPacketConnectionEx(ctx context.Context, conn N.Packet
 	}
 }
 
-func socks5UDPAssociate(proxyAddr string) (net.Conn, *net.UDPAddr, error) {
+func socks5UDPAssociate(proxyAddr, username, password string) (net.Conn, *net.UDPAddr, error) {
 	ctrl, err := (&net.Dialer{Timeout: 10 * time.Second}).Dial("tcp", proxyAddr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("socks5: dial: %w", err)
 	}
 
-	if _, err = ctrl.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+	methods := []byte{0x00}
+	if username != "" {
+		methods = []byte{0x00, 0x02}
+	}
+	if _, err = ctrl.Write(append([]byte{0x05, byte(len(methods))}, methods...)); err != nil {
 		ctrl.Close()
 		return nil, nil, fmt.Errorf("socks5: handshake: %w", err)
 	}
@@ -259,7 +265,33 @@ func socks5UDPAssociate(proxyAddr string) (net.Conn, *net.UDPAddr, error) {
 		ctrl.Close()
 		return nil, nil, fmt.Errorf("socks5: handshake: %w", err)
 	}
-	if resp[0] != 0x05 || resp[1] != 0x00 {
+	if resp[0] != 0x05 {
+		ctrl.Close()
+		return nil, nil, fmt.Errorf("socks5: bad version: %x", resp[0])
+	}
+	switch resp[1] {
+	case 0x00:
+		// no auth
+	case 0x02:
+		// RFC 1929 username/password auth
+		auth := []byte{0x01, byte(len(username))}
+		auth = append(auth, username...)
+		auth = append(auth, byte(len(password)))
+		auth = append(auth, password...)
+		if _, err = ctrl.Write(auth); err != nil {
+			ctrl.Close()
+			return nil, nil, fmt.Errorf("socks5: auth write: %w", err)
+		}
+		authResp := make([]byte, 2)
+		if _, err = io.ReadFull(ctrl, authResp); err != nil {
+			ctrl.Close()
+			return nil, nil, fmt.Errorf("socks5: auth reply: %w", err)
+		}
+		if authResp[0] != 0x01 || authResp[1] != 0x00 {
+			ctrl.Close()
+			return nil, nil, fmt.Errorf("socks5: auth failed: %x %x", authResp[0], authResp[1])
+		}
+	default:
 		ctrl.Close()
 		return nil, nil, fmt.Errorf("socks5: auth rejected: %x", resp[1])
 	}
@@ -403,7 +435,7 @@ func Start(tunIPv6 string, gatewayAddr string, port int, mtu int, username strin
 		Context:    ctx,
 		Tun:        ct,
 		TunOptions: tunOptions,
-		Handler:    &socks5Handler{dialer: dialer, proxyAddr: proxyAddr},
+		Handler:    &socks5Handler{dialer: dialer, proxyAddr: proxyAddr, username: username, password: password},
 		UDPTimeout: 5 * time.Minute,
 	})
 	if err != nil {
