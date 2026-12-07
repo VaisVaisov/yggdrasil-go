@@ -35,6 +35,10 @@ func (c *Core) _applyOption(opt SetupOption) (err error) {
 		pk := [32]byte{}
 		copy(pk[:], v)
 		c.config._allowedPublicKeys[pk] = struct{}{}
+	case ProtectorOption:
+		// Applied before any peer is added, so that the very first dial of a
+		// persistent peer is already protected from the VPN tunnel.
+		c.protector = v.Protector
 	}
 	return
 }
@@ -53,6 +57,11 @@ type NodeInfoPrivacy bool
 type AllowedPublicKey ed25519.PublicKey
 type PeerFilter func(net.IP) bool
 
+// ProtectorOption installs the socket protector as a setup option, so it is
+// in place before the first peer is dialled (see Core.SetProtector).
+type ProtectorOption struct{ Protector Protector }
+
+func (a ProtectorOption) isSetupOption()  {}
 func (a ListenAddress) isSetupOption()    {}
 func (a Peer) isSetupOption()             {}
 func (a NodeInfo) isSetupOption()         {}

@@ -81,6 +81,12 @@ func (m *Yggdrasil) StartJSON(configjson []byte) error {
 				return !iprange.Contains(ip)
 			}),
 		}
+		if m.protector != nil {
+			// Passed as an option, not via SetProtector after New: the
+			// peers are dialled from inside New, and their first attempt
+			// must already be protected from the VPN tunnel.
+			options = append(options, core.ProtectorOption{Protector: &mobileProtectorAdapter{p: m.protector}})
+		}
 		for _, peer := range m.config.Peers {
 			options = append(options, core.Peer{URI: peer})
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"syscall"
 	"time"
 
 	"github.com/Arceliar/phony"
@@ -50,19 +51,68 @@ func (l *links) newLinkQUIC() *linkQUIC {
 	return lt
 }
 
+// protectControl marks a socket so that it bypasses the VPN tunnel (Android
+// VpnService.protect). It is a net.ListenConfig / net.Dialer Control function.
+func (c *Core) protectControl(network, address string, rc syscall.RawConn) error {
+	if p := c.protector; p != nil {
+		_ = rc.Control(func(fd uintptr) {
+			p.Protect(int64(fd))
+		})
+	}
+	return nil
+}
+
+// dialQUIC opens a QUIC connection. With a protector the UDP socket is created
+// here and protected: quic.DialAddr makes its own socket, which cannot be
+// protected, so under a full-tunnel VPN it would be routed into the tunnel and
+// the link would die a few seconds after its handshake.
+func (l *linkQUIC) dialQUIC(ctx context.Context, ip net.IP, port int, tlsconfig *tls.Config) (*quic.Conn, func(), error) {
+	if l.core.protector == nil {
+		hostport := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
+		qc, err := quic.DialAddr(ctx, hostport, tlsconfig, l.quicconfig)
+		return qc, func() {}, err
+	}
+	network, laddr := "udp4", "0.0.0.0:0"
+	if ip.To4() == nil {
+		network, laddr = "udp6", "[::]:0"
+	}
+	lc := net.ListenConfig{Control: l.core.protectControl}
+	pc, err := lc.ListenPacket(ctx, network, laddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	tr := &quic.Transport{Conn: pc}
+	cleanup := func() {
+		_ = tr.Close()
+		_ = pc.Close()
+	}
+	qc, err := tr.Dial(ctx, &net.UDPAddr{IP: ip, Port: port}, tlsconfig, l.quicconfig)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	// The socket lives as long as the connection.
+	go func() {
+		<-qc.Context().Done()
+		cleanup()
+	}()
+	return qc, cleanup, nil
+}
+
 func (l *linkQUIC) dial(ctx context.Context, url *url.URL, info linkInfo, options linkOptions) (net.Conn, error) {
 	tlsconfig := l.tlsconfig.Clone()
 	return l.findSuitableIP(url, func(hostname string, ip net.IP, port int) (net.Conn, error) {
 		tlsconfig.ServerName = hostname
 		tlsconfig.MinVersion = tls.VersionTLS12
 		tlsconfig.MaxVersion = tls.VersionTLS13
-		hostport := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
-		qc, err := quic.DialAddr(ctx, hostport, l.tlsconfig, l.quicconfig)
+		qc, cleanup, err := l.dialQUIC(ctx, ip, port, l.tlsconfig)
 		if err != nil {
 			return nil, err
 		}
 		qs, err := qc.OpenStreamSync(ctx)
 		if err != nil {
+			_ = qc.CloseWithError(0, "")
+			cleanup()
 			return nil, err
 		}
 		return &linkQUICStream{
